@@ -1,0 +1,348 @@
+---
+title: "Assignment5_salifou"
+author: "Salifou Aoufoh"
+format: 
+ html: default
+ docx: default
+ pdf: default
+editor: visual
+---
+
+
+
+
+### Time series Forecasting ###
+# Loading data
+
+```{r}
+load("NYC RE DATA Fa25.RData")
+```
+
+# Joining Data
+
+```{r}
+library(tidyverse)
+all_nyc<- NYC_TRANSACTION_DATA %>%
+  left_join(BUILDING_CLASS, by = c("BUILDING_CLASS_FINAL_ROLL" = "BUILDING_CODE_ID")) %>%
+  left_join(NEIGHBORHOOD, by = c("NEIGHBORHOOD_ID" = "NEIGHBORHOOD_ID"))
+```
+
+# Filtering to my Neighborhood
+
+```{r}
+MIDTOWN_WEST <- filter(all_nyc, NEIGHBORHOOD_NAME == "MIDTOWN WEST")
+```
+
+# Filtering to residential
+
+```{r}
+residential_MIDTOWN_WEST <- MIDTOWN_WEST %>%
+  filter(TYPE == "RESIDENTIAL")
+```
+
+# Date formatting
+
+```{r}
+residential_MIDTOWN_WEST <- residential_MIDTOWN_WEST %>%
+  mutate(SALE_DATE = as.Date(SALE_DATE))
+```
+
+# Creating year and quarter columns
+
+```{r}
+residential_MIDTOWN_WEST <- residential_MIDTOWN_WEST %>%
+  mutate(year = year(SALE_DATE),
+         quarter = quarter(SALE_DATE))
+```
+
+# Group by year and quarter, then sum sales
+
+```{r}
+library(dplyr)
+
+residential_MIDTOWN_WEST <- residential_MIDTOWN_WEST %>%
+  mutate(
+    SALE_PRICE = as.numeric(gsub("[^0-9.]", "", SALE_PRICE)),   
+    SALE_DATE = as.Date(SALE_DATE)) %>%
+  filter(SALE_PRICE > 1)   
+
+```
+
+```{r}
+quarterly_sales <- residential_MIDTOWN_WEST %>%
+  group_by(year, quarter) %>%
+  summarise(total_sales = sum(SALE_PRICE, na.rm = TRUE), .groups = "drop") %>%
+  arrange(desc(year), desc(quarter))
+```
+
+# The last 40 quarters
+
+```{r}
+quarterly_sales <- quarterly_sales %>% tail(40)
+```
+
+# Creating the line plot
+
+```{r}
+install.packages("zoo", repos = "https://cloud.r-project.org/")
+library(ggplot2)
+library(zoo)      
+quarterly_sales <- quarterly_sales %>%
+  mutate(year_quarter = as.yearqtr(paste(year, quarter), format = "%Y %q"))
+```
+
+```{r}
+library(ggplot2)
+ggplot(quarterly_sales, aes(x = year_quarter, y = total_sales)) +
+  geom_line(color = "blue") +
+  geom_point() +
+  theme_minimal() +
+  labs(title = "Quarterly Residential Sales",
+       x = "Quarter",
+       y = "Total Sales")
+
+```
+
+# Interpretation
+
+The plot shows a strong upward trend in sales from 2002 to 2007. From 2008 we can see a drop probably due to the financial crisis.Afterwards sales were lower and more stable. Seasonal fluctuations are visible, with repeated peaks in spring and troughs in winter. From this plot we can see the impact of major economic events and persistent intra-year seasonality in the city’s residential market from 2002 through 2012.
+
+# Time series
+
+```{r}
+sales_ts <- ts(quarterly_sales$total_sales,
+               start = c(2002, 4),
+               frequency = 4)  
+```
+
+```{r}
+sales_ts
+```
+
+# Fit model
+
+
+```{r}
+library(forecast)
+
+sales_ts_clean <- na.omit(sales_ts)
+
+fit_ets <- ets(sales_ts_clean, model = "MMM")
+```
+
+# Forecast the next 8 quarters
+```{r}
+future_ets <- forecast(fit_ets, h = 8)
+```
+
+# Plot the forecast
+```{r}
+plot(future_ets)
+```
+
+```{r}
+future_ets
+```
+# Why do I choose ETS model
+I have tried ARIMA but I was getting negative values.The ETS (Exponential Smoothing) model was the one which worked the best as forecasting method for sales and economic time series.It automatically detects and models level, trend, and seasonality.
+
+
+# Extract the forecasted values as a numeric vector
+```{r}
+forecasted_sales <- as.numeric(future_ets$mean)
+```
+
+
+### Baseline Financial Model ###
+
+# Profit Calculation
+
+# Calculate metrics
+
+```{r}
+
+market_penetration <- 0.03
+commission_rate <- 0.05
+variable_cost_rate <- 0.01
+fixed_cost <- 100000
+quarterly_rate <- 0.10 / 4
+```
+
+
+```{r}
+company_sales <- forecasted_sales * market_penetration
+revenue <- company_sales * commission_rate
+var_costs <- company_sales * variable_cost_rate
+interest_exp <- revenue * quarterly_rate
+profit <- revenue - var_costs - fixed_cost - interest_exp
+profit
+```
+# Discount factors
+```{r}
+discount_factors <- 1 / (1 + quarterly_rate)^(1:8)
+```
+
+# Calculate NPV
+```{r}
+npv_5 <- sum(profit * discount_factors)
+
+npv_5  
+```
+
+
+
+
+### Optimization ###
+
+# Modeling market penetration as a function of commission when the elasticity of demand is −1.2
+
+# Current values: commission_rate = 0.05,market_penetration = 0.03
+
+```{r}
+mp0  <- 0.03         # baseline market penetration
+c0   <- 0.05         # baseline commission rate
+elas <- -1.2         # elasticity of market penetration w.r.t. commission
+r_quarterly <- 0.025 # quarterly interest rate (10% nominal comp quarterly)
+variable_cost_rate <- 0.01
+fixed_cost <- 100000
+```
+
+
+# Market penetration function based on elasticity
+
+```{r}
+market_penetration_fun <- function(c) {
+  mp0 * (c / c0)^elas
+}
+```
+
+
+
+# Quarterly profit function dynamic in c (commission revenue)
+
+```{r}
+quarterly_profit_fun <- function(c) {
+  mp  <- market_penetration_fun(c)
+  company_sales <- forecasted_sales * mp
+  revenue       <- company_sales * c              
+  var_costs     <- company_sales * variable_cost_rate
+  interest_exp  <- revenue * r_quarterly
+  revenue - var_costs - fixed_cost - interest_exp
+}
+```
+
+
+# NPV function over 8 quarters
+
+```{r}
+npv_fun <- function(c) {
+  profit <- quarterly_profit_fun(c)
+  disc   <- 1 / (1 + r_quarterly)^(1:8)
+  sum(profit * disc)
+}
+```
+
+
+# which commission rate maximizes NPV between 3% and 5%
+
+Given our modeling assumptions, including commission as company revenue and market penetration that varies with commission at elasticity −1.2, the commission rate that maximizes NPV is at the lowest allowed rate, 3%
+
+# Test at commission = 3%
+
+```{r}
+npv_3 <- npv_fun(0.03)
+npv_3
+```
+# Test at commissiom = 4%
+
+```{r}
+npv_4 <- npv_fun(0.04)
+npv_4
+```
+
+# Test at Commission = 6%
+```{r}
+npv_6 <- npv_fun(0.06)
+npv_6
+```
+
+
+#Test at commission= 7%
+
+```{r}
+npv_7 <- npv_fun(0.07)
+npv_7
+```
+# Test at Commission = 8%
+
+```{r}
+npv_8 <- npv_fun(0.08)
+npv_8
+```
+
+
+#Optimal commission
+
+```{r}
+all_npv <- c(npv_3, npv_4, npv_5, npv_6, npv_7,npv_8)
+
+# Sort from highest to lowest
+highest_npv <- sort(all_npv, decreasing = TRUE)
+
+highest_npv
+```
+# npv_6 is the highest value so a 6% commission maximize the NPV.
+
+
+
+# By how much does the optimized commission improve NPV compared to the baseline
+
+```{r}
+ 
+delta_npv <- npv_6 - npv_5
+
+
+delta_npv 
+```
+# The optimized commission improve NPV by 7034.18
+
+
+### INTERPRETATIONS ###
+
+# What insights does the forecasting model provide about neighborhood real estate sales trends
+
+The forecast suggests that MIDTOWN WEST residential sales are likely to grow gradually from recent levels, with future quarters following the same seasonal ups and downs seen in the past. The widening prediction intervals indicate that while the central expectation is modest growth, individual quarters could still deviate substantially, so the results are best interpreted as a range of plausible sales outcomes rather than precise point estimates for planning.
+
+# Managerial implications that can be drawn from the optimized commission strategy
+
+The results show that a 6% commission maximizes net present value (NPV) over the forecast horizon, exceeding the baseline 5% commission NPV by approximately 7,034.18. This indicates that the increased revenue per sale at 6% more than compensates for the slightly reduced market penetration compared to lower commission rates, improving overall profitability.
+From a management perspective, this means commission rates should be adjusted strategically in response to market conditions, taking into account the responsiveness of market penetration to commission changes, cost structures, and competitive pressures.
+
+# How do changes in commission policy affect both market penetration and profitability in this scenario
+
+This optimized commission decision balances volume and margin effects by leveraging the elasticity of demand:
+Lower commissions increase market penetration but reduce revenue per sale.
+Higher commissions reduce market penetration but increase revenue per sale.
+At 6%, our model finds the sweet spot maximizing discounted profits, which management can use to set commission policy for enhanced financial performance. 
+
+
+## Quarto
+
+Quarto enables you to weave together content and executable code into a finished document. To learn more about Quarto see <https://quarto.org>.
+
+## Running Code
+
+When you click the **Render** button a document will be generated that includes both content and the output of embedded code. You can embed code like this:
+
+```{r}
+1 + 1
+```
+
+You can add options to executable code like this
+
+```{r}
+#| echo: false
+2 * 2
+```
+
+The `echo: false` option disables the printing of code (only output is displayed).
